@@ -1,0 +1,23 @@
+{
+  "name": "unox",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/start.ts",
+    "demo": "node src/demo.ts",
+    "test": "node --test \"test/*.test.ts\"",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.18.2",
+    "typescript": "^5.8.0"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  }
+}
