@@ -122,6 +122,11 @@ export class Game {
     return this.players.filter((p) => p.status === "playing");
   }
 
+  /** Who is on 1 card without having pressed UNO, if anyone can still be caught. */
+  get catchable(): string | null {
+    return this.forgotUno?.id ?? null;
+  }
+
   /** Can this player play this card right now? */
   canPlay(player: Player, card: Card): boolean {
     if (player !== this.current) return false;

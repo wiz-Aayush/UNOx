@@ -90,7 +90,8 @@ html:not([data-mode="dark"]) .plate.racer { filter: drop-shadow(0 .3rem .3rem rg
 .logo .card { width: min(11.5rem, 21vw); margin: 0 -.5rem; filter: drop-shadow(0 .6rem 1.2rem rgba(0, 0, 0, .22)); }
 .logo .card:nth-child(1) { transform: rotate(-9deg) translateY(1rem); } .logo .card:nth-child(2) { transform: rotate(-3deg); }
 .logo .card:nth-child(3) { transform: rotate(3deg); } .logo .card:nth-child(4) { transform: rotate(9deg) translateY(1rem); }
-.menu { max-width: 46rem; margin: 0 auto; display: grid; gap: 1.8rem; }
+.menu { max-width: 56rem; margin: 0 auto; display: grid; gap: 1.8rem; }
+.starts { display: grid; gap: 1.8rem; } @media (min-width: 700px) { .starts { grid-template-columns: 1fr 1fr; } }
 .field { display: grid; gap: .6rem; }
 .field label, .label { font-size: 1.7rem; color: var(--muted); }
 input[type="text"] { width: 100%; min-height: 5.6rem; padding: .8rem 1.8rem .5rem; border: .2rem solid var(--line); border-radius: 1.4rem; background: var(--panel); font-size: 2.2rem; font-weight: 800; }
@@ -111,6 +112,7 @@ input::placeholder { color: var(--muted); opacity: .75; font-weight: 600; }
 
 .code { font: 400 clamp(4.4rem, 13vw, 7.2rem)/1 "Archivo Black", sans-serif; letter-spacing: .1em; }
 .roomhead { display: flex; flex-wrap: wrap; align-items: center; gap: 1.6rem 2.4rem; margin: 1rem 0 2.8rem; }
+.versus { font: 800 clamp(3.2rem, 7vw, 4.8rem)/1.1 "Baloo 2", sans-serif; }
 .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr); gap: 2.4rem; align-items: start; }
 .panel { background: var(--panel); box-shadow: var(--panel-shadow); border-radius: 2rem; padding: 2rem 2.2rem 2.4rem; }
 .panel h2 { font-size: 2.4rem; font-weight: 800; margin-bottom: 1.4rem; }

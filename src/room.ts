@@ -2,6 +2,7 @@
 // current game. It never looks at the real time itself. The server passes in
 // "now", which also lets the tests fast-forward the clock.
 import { randomUUID } from "node:crypto";
+import { BOT_LEVELS, CATCHES, FORGETS, decide, type BotLevel } from "./bot.ts";
 import { secureRng, shuffled } from "./cards.ts";
 import { Game, MoveError, type Choice, type Result } from "./game.ts";
 import {
@@ -27,6 +28,8 @@ export interface Member {
   team: number | null;
   /** How their name looks to everyone at the table. */
   style: NameStyle;
+  /** The computer player. It never has a connection, but is always "online". */
+  bot: boolean;
 }
 
 /** Everything a player can ask the room to do. */
@@ -44,6 +47,7 @@ export type Action =
   | { type: "settings"; settings: unknown }
   | { type: "maxPlayers"; value: number }
   | { type: "lock"; locked: boolean }
+  | { type: "botLevel"; level: unknown }
   | { type: "randomTeams" }
   | { type: "start" }
   | { type: "kick"; target: string }
@@ -53,7 +57,7 @@ export type Action =
   | { type: "endGame" };
 
 const ADMIN_ONLY = new Set<Action["type"]>([
-  "settings", "maxPlayers", "lock", "randomTeams", "start", "kick", "makeAdmin", "pause", "resume", "endGame",
+  "settings", "maxPlayers", "lock", "botLevel", "randomTeams", "start", "kick", "makeAdmin", "pause", "resume", "endGame",
 ]);
 
 export class Room {
@@ -69,6 +73,13 @@ export class Room {
   /** Goes up with every game, so the screen knows when a new one starts. */
   private gameNumber = 0;
   private styles: Record<string, NameStyle> = {}; // kept even if a player leaves
+  /** Set when this is a game against the computer. */
+  botLevel: BotLevel | null = null;
+  private botStep = ""; // the decision the bot is thinking about
+  private botMovesAt = 0;
+  private botWatching: string | null = null; // someone it might catch
+  private botCatchesAt = Infinity;
+  private pausedForYou = false; // you disconnected from a game against the bot
   private lastWinner: string | undefined;
   private pausedAt: number | null = null;
   private turnEnds = Infinity;
@@ -96,11 +107,20 @@ export class Room {
       back: true,
       team: null,
       style: toStyle(style),
+      bot: false,
     };
     this.styles[member.id] = member.style;
     this.members.push(member);
     if (this.members.length === 1) this.adminId = member.id;
     return member;
+  }
+
+  /** Turns this into a private room: you against the computer. */
+  addBot(level: unknown): void {
+    const bot = this.join("Bot", "racer");
+    bot.bot = true;
+    this.botLevel = toLevel(level);
+    this.locked = true;
   }
 
   byToken(token: unknown): Member | undefined {
@@ -112,6 +132,15 @@ export class Room {
     if (!member) return;
     member.offlineSince = online ? null : now;
     if (this.game?.current.id === memberId) this.offlineEnds = online ? null : this.clockNow(now) + GRACE_MS;
+    // Against the bot nobody else is waiting, so the game simply waits for you.
+    if (this.botLevel && this.game) {
+      if (!online && this.pausedAt === null) {
+        this.pausedAt = now;
+        this.pausedForYou = true;
+      } else if (online && this.pausedForYou) {
+        this.resume(now);
+      }
+    }
   }
 
   /** Someone pressed Exit, was kicked, or was offline too long. */
@@ -123,7 +152,8 @@ export class Room {
   }
 
   private passAdminOn(): void {
-    const next = this.members.find((m) => m.offlineSince === null && m.id !== this.adminId) ?? this.members[0];
+    const people = this.members.filter((m) => !m.bot);
+    const next = people.find((m) => m.offlineSince === null && m.id !== this.adminId) ?? people[0];
     this.adminId = next?.id ?? "";
   }
 
@@ -171,7 +201,13 @@ export class Room {
         }
         this.maxPlayers = action.value;
         return;
+      case "botLevel":
+        this.requireLobby();
+        if (!this.botLevel) throw new MoveError("There's no bot in this room.");
+        this.botLevel = toLevel(action.level);
+        return;
       case "lock":
+        if (this.botLevel) throw new MoveError("This room is just for you and the bot.");
         this.locked = action.locked === true;
         return;
       case "randomTeams": {
@@ -188,9 +224,11 @@ export class Room {
         return this.start(now);
       case "kick":
         if (action.target === memberId) throw new MoveError("Use Exit to leave the room.");
+        if (this.member(action.target).bot) throw new MoveError("You can't remove the bot.");
         return this.leave(this.member(action.target).id, now);
       case "makeAdmin": {
         const target = this.member(action.target);
+        if (target.bot) throw new MoveError("The bot can't be admin.");
         if (target.offlineSince !== null) throw new MoveError("That player is offline.");
         this.adminId = target.id;
         return;
@@ -293,6 +331,10 @@ export class Room {
   private stopGame(): void {
     this.game = null;
     this.pausedAt = null;
+    this.pausedForYou = false;
+    this.botStep = "";
+    this.botWatching = null;
+    this.botCatchesAt = Infinity;
   }
 
   // ---------------------------------------------------------------- clocks
@@ -311,7 +353,7 @@ export class Room {
       };
       this.lastWinner = game.result!.winners[0];
       this.stopGame();
-      for (const m of this.members) m.back = false;
+      for (const m of this.members) m.back = m.bot; // the bot is always ready for more
       return;
     }
 
@@ -341,6 +383,51 @@ export class Room {
     this.gameEnds += away;
     if (this.offlineEnds !== null) this.offlineEnds += away;
     this.pausedAt = null;
+    this.pausedForYou = false;
+    if (this.botMovesAt) this.botMovesAt += away;
+    this.botCatchesAt += away;
+  }
+
+  /** Lets the computer think for a moment, then make one move. */
+  private runBot(now: number): boolean {
+    const game = this.game, bot = this.members.find((m) => m.bot), level = this.botLevel;
+    if (!game || !bot || !level) return false;
+    const chance = (percent: number) => secureRng(100) < percent;
+
+    // Did someone else forget to press UNO? It decides once whether it noticed.
+    if (game.catchable !== this.botWatching) {
+      this.botWatching = game.catchable;
+      const noticed = this.botWatching !== null && this.botWatching !== bot.id && chance(CATCHES[level]);
+      this.botCatchesAt = noticed ? now + 900 + secureRng(700) : Infinity;
+    }
+    if (now >= this.botCatchesAt && game.catchable) {
+      game.catchUno(bot.id, game.catchable);
+      this.botCatchesAt = Infinity;
+      this.botStep = ""; // think again after that
+      this.afterMove(now);
+      return true;
+    }
+
+    if (game.current.id !== bot.id || this.botCatchesAt !== Infinity) return false;
+    const view = game.viewFor(bot.id);
+    const step = `${game.turnNumber} ${view.phase} ${view.needsTarget} ${this.gameNumber}`;
+    if (step !== this.botStep) {
+      this.botStep = step;
+      this.botMovesAt = now + (view.phase === "turn" ? 1100 + secureRng(1100) : 700 + secureRng(600));
+      return false;
+    }
+    if (now < this.botMovesAt) return false;
+    const move = decide(view, bot.id, level, this.settings, game.events, secureRng);
+    try {
+      if (move.type === "play" && view.hand.length === 2 && !chance(FORGETS[level])) game.callUno(bot.id);
+      this.act(bot.id, move, now);
+    } catch (error) {
+      // Should never happen. If it does, the game carries on as if the bot ran out of time.
+      console.error("Bot move refused:", error);
+      game.timeout();
+      this.afterMove(now);
+    }
+    return true;
   }
 
   /** The server calls this a few times a second. Returns true if anything changed. */
@@ -350,7 +437,7 @@ export class Room {
     // People who have been gone too long (players still in the game keep their place).
     for (const m of [...this.members]) {
       if (m.offlineSince === null || now - m.offlineSince < OFFLINE_LIMIT_MS) continue;
-      if (m.id === this.adminId && this.members.some((o) => o.offlineSince === null)) {
+      if (m.id === this.adminId && this.members.some((o) => o.offlineSince === null && !o.bot)) {
         this.passAdminOn();
         changed = true;
       }
@@ -372,14 +459,16 @@ export class Room {
         this.afterMove(now);
         changed = true;
       }
+      if (this.game && this.runBot(now)) changed = true;
     }
     return changed;
   }
 
   /** True when the server can throw this room away. */
   isDead(now: number): boolean {
-    if (this.members.length === 0) return true;
-    if (this.members.some((m) => m.offlineSince === null)) {
+    const people = this.members.filter((m) => !m.bot);
+    if (people.length === 0) return true;
+    if (people.some((m) => m.offlineSince === null)) {
       this.emptySince = null;
       return false;
     }
@@ -401,11 +490,12 @@ export class Room {
       you: memberId,
       admin: this.adminId,
       locked: this.locked,
+      botLevel: this.botLevel,
       maxPlayers: this.maxPlayers,
       limit: this.limit,
       settings: this.settings,
       members: this.members.map((m) => ({
-        id: m.id, name: m.name, online: m.offlineSince === null, back: m.back, team: m.team, style: m.style,
+        id: m.id, name: m.name, online: m.offlineSince === null, back: m.back, team: m.team, style: m.style, bot: m.bot,
       })),
       teamSizes: teamSizesFor(this.ready.length),
       startProblem: game ? null : this.startProblem(),
@@ -424,6 +514,10 @@ export class Room {
 }
 
 export type RoomView = ReturnType<Room["viewFor"]>;
+
+function toLevel(level: unknown): BotLevel {
+  return BOT_LEVELS.find((l) => l === level) ?? "normal";
+}
 
 function toStyle(style: unknown): NameStyle {
   return NAME_STYLES.find((s) => s === style) ?? "comic";

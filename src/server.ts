@@ -130,12 +130,13 @@ export async function startServer(port: number) {
         if (typeof msg !== "object" || msg === null) throw new MoveError("Bad message.");
         const seat = seats.get(socket);
 
-        if (msg.type === "create" || msg.type === "join" || msg.type === "rejoin") {
+        if (msg.type === "create" || msg.type === "createBot" || msg.type === "join" || msg.type === "rejoin") {
           if (seat) throw new MoveError("You're already in a room.");
-          if (msg.type === "create") {
+          if (msg.type === "create" || msg.type === "createBot") {
             if (rooms.size >= MAX_ROOMS) throw new MoveError("The server is full. Try again later.");
             const room = new Room(newCode());
             const member = room.join(msg.name, msg.style); // may refuse the name, so save the room after
+            if (msg.type === "createBot") room.addBot(msg.level);
             rooms.set(room.code, room);
             return sit(socket, room, member.id, member.token);
           }

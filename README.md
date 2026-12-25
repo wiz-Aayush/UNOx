@@ -1,6 +1,7 @@
 # UNOx
 
 A card game for 2 to 10 friends, with room codes, special cards and Team Mode.
+Or play alone against the bot: Easy, Normal or Hard.
 
 ## Play it
 1. Open this folder in VS Code (the folder with `package.json` directly inside).
@@ -20,6 +21,7 @@ Needs Node.js 22.18 or newer. Nothing else to install.
 | Screens, buttons and movement | `public/app.js` |
 | Sounds | `public/sound.js` |
 | The rules | `src/game.ts` |
+| How the bot plays | `src/bot.ts` |
 | Admin settings, limits and times | `src/settings.ts` |
 | Rooms, timers and disconnects | `src/room.ts` |
 

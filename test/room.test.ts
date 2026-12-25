@@ -240,3 +240,85 @@ test("name styles: picked when joining, changeable any time, nonsense becomes co
   room.act(b.id, { type: "style", style: "racer" }, 0);
   assert.deepEqual(room.viewFor(a.id, 0).styles, { [a.id]: "pixel", [b.id]: "racer" });
 });
+
+/** Plays a whole game against the bot with a pretend clock. You play the first card that fits. */
+function botGame(level: string, settings: unknown = {}) {
+  const room = new Room("ROBOT");
+  const me = room.join("Me").id;
+  room.addBot(level);
+  room.act(me, { type: "settings", settings }, 0);
+  room.act(me, { type: "start" }, 0);
+  let now = 0;
+  while (room.game && now < 40 * MIN) {
+    now += 200;
+    room.tick(now);
+    const view = room.game?.viewFor(me);
+    if (!view || view.currentPlayer !== me || now % 1000) continue;
+    if (view.phase === "choosing") room.act(me, view.needsTarget ? { type: "choose", target: view.players.find((p) => p.id !== me)!.id } : { type: "choose", color: "red" }, now);
+    else if (view.playable.length) {
+      if (view.hand.length === 2 && !view.calledUno) room.act(me, { type: "uno" }, now);
+      room.act(me, { type: "play", cardId: view.playable[0]! }, now);
+    } else room.act(me, { type: view.phase === "drawn" ? "pass" : "draw" }, now);
+  }
+  return { room, me };
+}
+
+test("bot: finishes whole games at every level and with every kind of stacking", () => {
+  for (const level of ["easy", "normal", "hard"]) {
+    for (const stacking of ["off", "two", "all"]) {
+      for (let i = 0; i < 25; i++) {
+        const { room } = botGame(level, { stacking, drawRule: i % 2 ? "one" : "untilPlayable", gameEnds: i % 3 ? "first" : "podium" });
+        assert.ok(room.results, "the game ended");
+        assert.ok(["finished", "timeUp", "stuck"].includes(room.results.result.reason));
+      }
+    }
+  }
+});
+
+test("bot: takes a moment before moving, and never moves on your turn", () => {
+  const room = new Room("ROBOT");
+  const me = room.join("Me").id;
+  room.addBot("hard");
+  room.act(me, { type: "start" }, 0);
+  const mine = room.game!.current.id === me, before = room.game!.events.length;
+  for (let now = 0; now <= 1000; now += 200) room.tick(now);
+  assert.equal(room.game!.events.length, before);
+  for (let now = 1000; now <= 4000; now += 200) room.tick(now);
+  assert.equal(room.game!.events.length > before, !mine);
+});
+
+test("bot room: private, no kicking the bot, level can change, and no bots elsewhere", () => {
+  const room = new Room("ROBOT");
+  const me = room.join("Me").id;
+  room.addBot("nonsense");
+  assert.equal(room.botLevel, "normal");
+  const bot = room.members.find((m) => m.bot)!.id;
+  assert.throws(() => room.join("Friend"), /locked/);
+  assert.throws(() => room.act(me, { type: "lock", locked: false }, 0), /just for you/);
+  assert.throws(() => room.act(me, { type: "kick", target: bot }, 0), /remove the bot/);
+  assert.throws(() => room.act(me, { type: "makeAdmin", target: bot }, 0), /can't be admin/);
+  room.act(me, { type: "botLevel", level: "hard" }, 0);
+  assert.equal(room.botLevel, "hard");
+  const normal = makeRoom(2);
+  assert.throws(() => normal.act(normal.admin, { type: "botLevel", level: "hard" }), /no bot/);
+  room.leave(me, 0);
+  assert.equal(room.isDead(0), true);
+});
+
+test("bot room: losing your connection pauses the game until you're back", () => {
+  const room = new Room("ROBOT");
+  const me = room.join("Me").id;
+  room.addBot("easy");
+  room.act(me, { type: "start" }, 0);
+  room.setOnline(me, false, 100);
+  const events = room.game!.events.length;
+  for (let now = 200; now < 4 * MIN; now += 1000) room.tick(now);
+  assert.equal(room.game!.events.length, events);
+  assert.equal(room.viewFor(me, 4 * MIN).paused, true);
+  room.setOnline(me, true, 4 * MIN);
+  assert.equal(room.viewFor(me, 4 * MIN).paused, false);
+  assert.equal(room.viewFor(me, 4 * MIN).gameMs, 10 * MIN - 100);
+  room.setOnline(me, false, 5 * MIN);
+  assert.equal(room.isDead(5 * MIN), false);
+  assert.equal(room.isDead(11 * MIN), true);
+});

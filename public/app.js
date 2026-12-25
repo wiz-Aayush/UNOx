@@ -171,7 +171,9 @@ function home() {
       old && button(`Go back to room ${old.code}`, () => { seat = old; send({ type: "rejoin", ...old }); }, { id: "back" }),
       h("div", { className: "field" }, h("label", { htmlFor: "name", textContent: "Your name" }), name),
       h("div", { className: "field" }, h("span", { className: "label", textContent: "Name style (everyone sees it)" }), styles),
-      typedCode ? null : button("Create a room", () => send({ type: "create", name: name.value, style: me.style }), { className: "btn main", id: "create" }),
+      typedCode ? null : h("div", { className: "starts" },
+        button("Create a room", () => send({ type: "create", name: name.value, style: me.style }), { className: "btn main", id: "create" }),
+        button("Play against the bot", () => send({ type: "createBot", name: name.value, style: me.style, level: load("localStorage", "level", "normal") }), { id: "playbot" })),
       typedCode ? null : h("div", { className: "or", textContent: "or join a friend" }),
       h("div", { className: "join" }, code, button("Join", join, { id: "join", className: typedCode ? "btn main" : "btn" })),
       typedCode && button("Create my own room instead", () => { typedCode = ""; home(); }))));
@@ -192,39 +194,40 @@ const teamCount = () => (state.settings.teamSize ? Math.floor(state.members.filt
 
 function ruleList() {
   const s = state.settings;
-  const rows = [["Max players", state.limit], ...RULES.map(([key, words, options]) => [words, options.find(([v]) => v === s[key])[1]]),
+  const rows = [state.botLevel ? ["Bot", state.botLevel[0].toUpperCase() + state.botLevel.slice(1)] : ["Max players", state.limit], ...RULES.map(([key, words, options]) => [words, options.find(([v]) => v === s[key])[1]]),
     ["Special cards", SPECIALS.filter(([key]) => s.specials[key]).map(([, words]) => words).join(", ") || "None"],
-    ["Teams", s.teamSize ? `Teams of ${s.teamSize}${s.teammatesSeeCards ? ", teammates see cards" : ""}` : "Off"]];
+    !state.botLevel && ["Teams", s.teamSize ? `Teams of ${s.teamSize}${s.teammatesSeeCards ? ", teammates see cards" : ""}` : "Off"]].filter(Boolean);
   return h("dl", { className: "rulelist" }, rows.map(([a, b]) => [h("dt", { textContent: a }), h("dd", { textContent: b })]));
 }
 
 function lobby() {
-  const admin = state.admin === state.you, s = state.settings, teams = teamCount();
+  const admin = state.admin === state.you, s = state.settings, bot = state.botLevel, teams = bot ? 0 : teamCount();
   const set = (settings) => send({ type: "settings", settings });
   const rule = (words, body) => h("div", {}, h("span", { className: "label", textContent: words }), body);
   const sizes = [[null, "Off"], ...[...new Set([...state.teamSizes, ...(s.teamSize ? [s.teamSize] : [])])].sort().map((n) => [n, `Teams of ${n}`])];
   const scroll = window.scrollY, focus = document.activeElement?.dataset?.key;
 
-  const people = h("section", { className: "panel" }, h("h2", { textContent: `Players (${state.members.length} of ${state.limit})` }),
+  const people = h("section", { className: "panel" }, h("h2", { textContent: bot ? "Players" : `Players (${state.members.length} of ${state.limit})` }),
     h("div", { className: "people" }, state.members.map((m) => h("div", { className: "person" },
       h("div", { className: "who" }, plate(m.name, m.style, { team: teams && m.team !== null && m.team < teams ? m.team : null, away: !m.online })),
-      h("small", { textContent: [m.id === state.you && "You", m.id === state.admin && "Admin", !m.back && "Looking at results", !m.online && "Offline"].filter(Boolean).join(", ") }),
-      admin && m.id !== state.you && button("Manage", () => manage(m), { className: "btn small" })))),
+      h("small", { textContent: [m.id === state.you && "You", !bot && m.id === state.admin && "Admin", m.bot && "Computer", !m.back && "Looking at results", !m.online && "Offline"].filter(Boolean).join(", ") }),
+      admin && !m.bot && m.id !== state.you && button("Manage", () => manage(m), { className: "btn small" })))),
     teams > 0 && h("div", { style: "margin-top:2.4rem" }, h("span", { className: "label", textContent: "Pick your team" }),
       h("div", { className: "row", style: "margin-top:.7rem" }, choices(Array.from({ length: teams }, (_, t) => [t, `Team ${TEAMS[t]}`]), state.members.find((m) => m.id === state.you)?.team, (team) => send({ type: "team", team })),
         admin && button("Mix teams randomly", () => send({ type: "randomTeams" }), { className: "btn small" }))));
 
   const rules = h("section", { className: "panel" }, h("h2", { textContent: admin ? "Rules" : "Rules (the admin picks these)" }), !admin ? ruleList() : h("div", { className: "rules" },
-    rule("Max players", choices([2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => [n, String(n)]), state.maxPlayers, (value) => send({ type: "maxPlayers", value }))),
+    bot && rule("How good is the bot?", choices([["easy", "Easy"], ["normal", "Normal"], ["hard", "Hard"]], bot, (level) => { save("localStorage", "level", level); send({ type: "botLevel", level }); })),
+    !bot && rule("Max players", choices([2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => [n, String(n)]), state.maxPlayers, (value) => send({ type: "maxPlayers", value }))),
     RULES.map(([key, words, options]) => rule(words, choices(options, s[key], (value) => set({ [key]: value })))),
     rule("Special cards", h("div", { className: "choices" }, SPECIALS.map(([key, words]) => h("button", { type: "button", className: "choice", textContent: words, "aria-pressed": String(s.specials[key]), onclick: () => set({ specials: { [key]: !s.specials[key] } }) })))),
-    rule("Team Mode (needs 4, 6, 8, 9 or 10 players)", choices(sizes, s.teamSize, (teamSize) => set({ teamSize }))),
-    s.teamSize && rule("Teammates see each other's cards", choices([[false, "No"], [true, "Yes"]], s.teammatesSeeCards, (teammatesSeeCards) => set({ teammatesSeeCards })))));
+    !bot && rule("Team Mode (needs 4, 6, 8, 9 or 10 players)", choices(sizes, s.teamSize, (teamSize) => set({ teamSize }))),
+    !bot && s.teamSize && rule("Teammates see each other's cards", choices([[false, "No"], [true, "Yes"]], s.teammatesSeeCards, (teammatesSeeCards) => set({ teammatesSeeCards })))));
 
   app.replaceChildren(h("main", { className: "page" },
     h("div", { className: "topbar" }, soundButton(), iconButton("menu", "Menu", openSheet)),
-    h("div", { className: "roomhead" }, h("div", {}, h("span", { className: "label", textContent: state.locked ? "Room code (locked)" : "Room code" }), h("div", { className: "code", id: "roomcode", textContent: state.code })),
-      h("div", { className: "row" }, button("Copy invite link", invite), admin && button(state.locked ? "Unlock room" : "Lock room", () => send({ type: "lock", locked: !state.locked })))),
+    h("div", { className: "roomhead" }, bot ? h("h1", { className: "versus", textContent: "You against the bot" }) : [h("div", {}, h("span", { className: "label", textContent: state.locked ? "Room code (locked)" : "Room code" }), h("div", { className: "code", id: "roomcode", textContent: state.code })),
+      h("div", { className: "row" }, button("Copy invite link", invite), admin && button(state.locked ? "Unlock room" : "Lock room", () => send({ type: "lock", locked: !state.locked })))]),
     h("div", { className: "columns" }, people, rules),
     h("div", { className: "startbar" }, admin && button("Start game", () => send({ type: "start" }), { className: "btn main", id: "start", disabled: !!state.startProblem }),
       button("Exit", () => send({ type: "exit" }), { id: "exit" }),
@@ -266,7 +269,7 @@ function results() {
     h("div", { className: "champs" }, result.winners.map((id) => plate(names[id], styles[id], { turn: true }))),
     why && h("p", { className: "muted", textContent: why }),
     result.places.length > 1 && h("ol", { className: "places" }, result.places.map((ids, i) => h("li", {}, h("b", { textContent: place(i) }), h("span", { textContent: (teams[ids[0]] !== null ? `Team ${TEAMS[teams[ids[0]]]}: ` : "") + ids.map((id) => names[id]).join(", ") })))),
-    h("div", { className: "row" }, button("Play again", () => send({ type: "playAgain" }), { className: "btn main", id: "again" }), button("Exit", () => send({ type: "exit" }), { id: "exit" }))));
+    h("div", { className: "row" }, button("Play again", () => { send({ type: "playAgain" }); if (state?.botLevel) send({ type: "start" }); }, { className: "btn main", id: "again" }), state.botLevel && button("Change rules", () => send({ type: "playAgain" })), button("Exit", () => send({ type: "exit" }), { id: "exit" }))));
   app.querySelectorAll(".bar").forEach((bar) => bar.remove());
   sound(won ? "win" : "lose");
   confetti();
@@ -609,13 +612,13 @@ function drawSheet() {
     playing && h("section", {}, h("div", { className: "row" },
       admin && button(state.paused ? "Resume" : "Pause", () => { send({ type: state.paused ? "resume" : "pause" }); sheet.close(); }, { id: "pause" }),
       admin && button("End game", () => ask("End this game?", "Nobody wins, and everyone goes back to the room.", "End game", () => { sheet.close(); send({ type: "endGame" }); })),
-      button("Exit", () => ask("Leave the game?", "Your cards go back into the deck, and you can't come back to this game.", "Leave", () => { sheet.close(); send({ type: "exit" }); }), { className: "btn danger" }))),
+      button("Exit", () => ask("Leave the game?", state?.botLevel ? "The bot will claim the win." : "Your cards go back into the deck, and you can't come back to this game.", "Leave", () => { sheet.close(); send({ type: "exit" }); }), { className: "btn danger" }))),
     h("section", {}, h("span", { className: "label", textContent: "Mode (only you see this)" }), choices([["bright", "Bright"], ["dark", "Dark"]], look.mode, (mode) => changeLook({ mode }))),
     h("section", {}, h("span", { className: "label", textContent: "Cards (only you see this)" }), h("div", { className: "choices" },
       lookChoice("cards", "split", "Split", drawCard({ kind: "number", value: 7, color: "red" }, "split")), lookChoice("cards", "neon", "Neon", drawCard({ kind: "number", value: 7, color: "red" }, "neon")))),
     h("section", {}, h("span", { className: "label", textContent: "Your name style (everyone sees this)" }), stylePicker(state?.members.find((m) => m.id === state.you)?.name ?? me.name, () => { if (state) send({ type: "style", style: me.style }); else { screen = ""; render(); } drawSheet(); })),
     h("section", {}, h("span", { className: "label", textContent: "Sound" }), choices([[false, "On"], [true, "Off"]], look.muted, (muted) => changeLook({ muted }))),
-    playing && admin && h("section", {}, h("span", { className: "label", textContent: "Players" }), state.members.filter((m) => m.id !== state.you).map((m) => h("div", { className: "row" }, h("div", { style: "flex:1" }, plate(m.name, m.style, { away: !m.online })), button("Manage", () => manage(m), { className: "btn small" })))),
+    playing && admin && !state.botLevel && h("section", {}, h("span", { className: "label", textContent: "Players" }), state.members.filter((m) => m.id !== state.you).map((m) => h("div", { className: "row" }, h("div", { style: "flex:1" }, plate(m.name, m.style, { away: !m.online })), button("Manage", () => manage(m), { className: "btn small" })))),
     playing && h("section", {}, h("span", { className: "label", textContent: "Rules in this game" }), ruleList()),
     playing && h("section", {}, h("span", { className: "label", textContent: "What happened" }), h("div", { className: "history" }, state.log.map(describe).reverse().map((words) => h("div", { textContent: words })))),
   ].filter(Boolean));
